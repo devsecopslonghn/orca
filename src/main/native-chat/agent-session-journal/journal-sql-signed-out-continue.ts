@@ -163,7 +163,7 @@ export function readJournalSqlSignedOutContinue(
       ) {
         return null
       }
-      const fence = state.itemFence(prev.item.itemId)
+      const fence = limit.fence ?? state.itemFence(prev.item.itemId)
       return {
         turnItemId: prev.item.itemId,
         chain: readUsageLimitChain(state, prev.item.itemId, prev.position).chain,

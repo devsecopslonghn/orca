@@ -22,6 +22,11 @@ import type { AutomaticSwitchAdapter, AutomaticSwitchProvider } from './automati
 
 const BUSINESS_PREFIX = `${ANTIGRAVITY_AUTH_ACCOUNT_IDS.oauthBusiness}:`
 
+export const automaticSwitchCutIdentity = (
+  id: string,
+  cut: Pick<HostUsageLimitCut, 'turnItemId' | 'resetsAt'>
+): string => `${id}:${usageLimitContinueIdentity(cut)}`
+
 const stripBusinessPrefix = (id: string | undefined): string | undefined =>
   id?.startsWith(BUSINESS_PREFIX) ? id.slice(BUSINESS_PREFIX.length) : id
 

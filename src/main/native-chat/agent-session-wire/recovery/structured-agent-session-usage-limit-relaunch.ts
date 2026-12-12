@@ -48,6 +48,20 @@ export function usageLimitCutLaunch(
   }
 }
 
+/** A restart on the same account never grants a new round of quota switches. */
+export function usageLimitAccountChanged(
+  launched: AgentSessionLaunchedAccount | undefined,
+  fence: number | undefined,
+  selectedHome: AgentSessionAccountHome | null | undefined,
+  selectedId: string | null | undefined
+): boolean {
+  const hit = usageLimitCutLaunch(launched, fence)
+  return (
+    (hit.accountId !== undefined && selectedId != null && hit.accountId !== selectedId) ||
+    Boolean(hit.home && selectedHome && !sameAccountHome(hit.home, selectedHome))
+  )
+}
+
 /** What a chat's attribution was computed under: the sources' witness and the launch the record
  *  named. A send binds to both. */
 export type UsageLimitAttributionBinding = {

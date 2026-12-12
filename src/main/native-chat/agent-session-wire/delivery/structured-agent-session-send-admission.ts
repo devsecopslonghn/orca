@@ -54,7 +54,12 @@ export type StructuredSendAdmissionParams = {
   personsMessage?: true
   usageLimitContinuationOfTurnItemId?: string
   failedTurnContinuationOfTurnItemId?: string
-  usageLimitContinuation?: { turnItemId: string; resetsAt: number; resetFromSwitch: true }
+  usageLimitContinuation?: {
+    turnItemId: string
+    resetsAt: number
+    resetFromSwitch: true
+    accountSwitched?: true
+  }
   expectedContinuationLaunch?: JournalContinuationLaunch
   expectedEpoch?: string
   /** Asked inside the admission write, right before it commits; a throw refuses the send as itself. */

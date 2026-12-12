@@ -16,10 +16,6 @@ import { readPausedAccountIds } from '../../../shared/settings/paused-accounts'
 import { CLAUDE_NON_SUBSCRIPTION_ENV } from '../../claude/structured/lifecycle/claude-structured-acquisition-message'
 import { getClaudeProfileRouter } from '../../claude-accounts/profiles/routing/claude-profile-installed-router'
 import type { RateLimitService } from '../../rate-limits/service/rate-limit-service'
-import {
-  usageLimitContinueIdentity,
-  type HostUsageLimitCut
-} from '../../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-chain'
 import { sameAccountHome } from '../../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-relaunch'
 import {
   collectRecoveryHistorySubjects,
@@ -33,7 +29,8 @@ import type {
   AutomaticAccountSwitchCut,
   AutomaticAccountSwitchResult
 } from './automatic-switch-adapter'
-import { automaticSwitchOutMarker } from './automatic-switch-onward'
+import { automaticSwitchOutMarker, automaticSwitchCutIdentity } from './automatic-switch-onward'
+export { automaticSwitchCutIdentity } from './automatic-switch-onward'
 import {
   filterManagedSwitchCuts,
   markManagedOnwardSignedOut,
@@ -92,11 +89,6 @@ type Deps = {
   now: () => number
 }
 const superseded = new Error('Automatic account switch superseded')
-
-export const automaticSwitchCutIdentity = (
-  id: string,
-  cut: Pick<HostUsageLimitCut, 'turnItemId' | 'resetsAt'>
-): string => `${id}:${usageLimitContinueIdentity(cut)}`
 
 export async function switchAccountAfterLimit(
   { provider, cuts, isCurrent, commitAtCut }: AutomaticAccountSwitchRequest,
@@ -209,6 +201,7 @@ export async function switchAccountAfterLimit(
     }
     const next = await resolveNextHostAccountLogged({
       provider,
+      refreshUsage: provider === 'codex',
       settings: deps.settings(),
       observations: deps.rateLimits?.cachedAccountUsage(provider, true),
       cooldowns: settings.accountCooldowns?.[provider],
@@ -218,7 +211,7 @@ export async function switchAccountAfterLimit(
       now,
       assertCurrent,
       verifyAccount: deps.rateLimits
-        ? (aid, la) => deps.rateLimits!.verifyAccountForSwitch(provider, aid, la)
+        ? (aid, la, force) => deps.rateLimits!.verifyAccountForSwitch(provider, aid, la, force)
         : undefined,
       liveAccountHomes: deps.liveAccountHomes?.()
     })

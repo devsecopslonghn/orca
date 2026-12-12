@@ -133,7 +133,12 @@ const createCommonRows = () => {
       queuedMessageId: value,
       origin: value,
       usageLimitContinuation: z
-        .object({ turnItemId: value, resetsAt: value, resetFromSwitch: value })
+        .object({
+          turnItemId: value,
+          resetsAt: value,
+          resetFromSwitch: value,
+          accountSwitched: value
+        })
         .optional(),
       source: z.object({ kind: value }).optional(),
       options: legacyOptions,

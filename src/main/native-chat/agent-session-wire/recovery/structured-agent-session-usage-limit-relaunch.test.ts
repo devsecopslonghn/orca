@@ -1,10 +1,26 @@
 import { expect, it } from 'vitest'
 import type { ProviderRateLimits } from '../../../../shared/agent-usage/rate-limits/rate-limit-types'
-import { UsageLimitRelaunchedCuts } from './structured-agent-session-usage-limit-relaunch'
+import {
+  UsageLimitRelaunchedCuts,
+  usageLimitAccountChanged
+} from './structured-agent-session-usage-limit-relaunch'
 
 const T = 1_800_000_000_000
 const DAY = 86_400_000
 const HOME_B = { variable: 'CODEX_HOME', path: '/homes/b' } as const
+
+it('recognizes Codex home changes without an account ID, while rejecting same-account or unknown-runtime relaunches', () => {
+  const launched = { fence: 24, accountHome: { variable: 'CODEX_HOME', path: '/homes/a' } }
+  expect(usageLimitAccountChanged(launched, 24, HOME_B, undefined)).toBe(true)
+  expect(usageLimitAccountChanged(launched, 24, launched.accountHome, undefined)).toBe(false)
+  expect(usageLimitAccountChanged(launched, 22, HOME_B, undefined)).toBe(false)
+  expect(usageLimitAccountChanged(undefined, 24, HOME_B, 'b')).toBe(false)
+  expect(usageLimitAccountChanged(launched, 24, null, undefined)).toBe(false)
+  const sharedHome = { ...launched, accountId: 'a' }
+  expect(usageLimitAccountChanged(sharedHome, 24, launched.accountHome, 'b')).toBe(true)
+  expect(usageLimitAccountChanged(sharedHome, 24, launched.accountHome, 'a')).toBe(false)
+  expect(usageLimitAccountChanged(sharedHome, 24, launched.accountHome, null)).toBe(false)
+})
 
 function weekly(usedPercent: number, updatedAt: number): ProviderRateLimits {
   return {

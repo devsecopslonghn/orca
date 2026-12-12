@@ -1,5 +1,5 @@
 import type { BrowserWindow } from 'electron'
-import { RateLimitServiceTargetUsageRead } from './service-target-usage-read'
+import { RateLimitServiceCodexQuotaCoordinator } from './service-codex-quota-coordinator'
 import {
   bindRateLimitWindowListeners,
   readPersistedCredentialFlags
@@ -37,7 +37,7 @@ import type { RateLimitState } from '../../../shared/agent-usage/rate-limits/rat
 import type { NetworkProxySettings } from '../../../shared/network/network-proxy'
 import type { AccountStreamUsage } from './service-publication'
 
-export class RateLimitService extends RateLimitServiceTargetUsageRead {
+export class RateLimitService extends RateLimitServiceCodexQuotaCoordinator {
   private lastOwnerReturnAt = Number.NEGATIVE_INFINITY
 
   refreshOnOwnerReturn(): Promise<void> {
@@ -256,6 +256,7 @@ export class RateLimitService extends RateLimitServiceTargetUsageRead {
 
   start(options: { fetchImmediately?: boolean } = {}): void {
     this.publicationStopped = false
+    this.startCodexQuotaCoordinator()
     this.pollScheduler.start()
     if (options.fetchImmediately !== false) {
       this.clearDeferredStartupRefresh()
@@ -274,6 +275,7 @@ export class RateLimitService extends RateLimitServiceTargetUsageRead {
 
   stop(): void {
     this.publicationStopped = true
+    this.stopCodexQuotaCoordinator()
     this.usagePublication.clear()
     this.abortActiveFetchCycle()
     this.clearQueuedFetches()
@@ -301,6 +303,7 @@ export class RateLimitService extends RateLimitServiceTargetUsageRead {
       usageRevision: this.usagePublication.revision,
       rateLimits: {
         ...this.state,
+        ...this.codexQuotaCoordinatorSnapshot(),
         ...persisted,
         opencodeGoApiKeyConfigured: this.openCodeGoApiKeyConfigured,
         grokAuthConfigured: this.grokAuthConfigured,

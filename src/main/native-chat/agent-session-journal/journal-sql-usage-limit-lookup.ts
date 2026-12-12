@@ -7,12 +7,52 @@ import { JOURNAL_USAGE_LIMIT_STATUS_FAILURE_SQL } from './database/journal-submi
 import { hasJournalLookupIndex } from './journal-sql-index-presence'
 
 export type JournalCutRowBudget = { remaining: number }
+type UsageLimitWitness = NonNullable<ReturnType<typeof nativeChatUsageLimitOfRow>> & {
+  fence?: number
+}
+
+function usageLimitWitness(
+  state: JournalSqlStatusContext,
+  itemId: string
+): UsageLimitWitness | null {
+  const displayed = state.displayed(itemId)
+  const limit = displayed && nativeChatUsageLimitOfRow(displayed)
+  const fence = state.itemFence(itemId)
+  return limit && { ...limit, ...(fence === undefined ? {} : { fence }) }
+}
 
 export const isJournalCutBudgetExhausted = (budget?: JournalCutRowBudget) =>
   budget !== undefined && budget.remaining <= 0
 
 export const consumeJournalCutRow = (budget?: JournalCutRowBudget) =>
   !budget || (budget.remaining > 0 && ((budget.remaining -= 1), true))
+
+/** Successful root work makes the next quota stop a fresh recovery attempt. */
+export function finishUsageLimitChain(
+  state: JournalSqlStatusContext,
+  turnItemId: string,
+  after: JournalStatusItem['position'],
+  chain: number,
+  budget?: JournalCutRowBudget
+): { bounded: boolean; chain: number } {
+  if (chain === 0) {
+    return { bounded: false, chain }
+  }
+  for (const { item } of state.select({ kind: 'tools', after, turnItemId })) {
+    if (!consumeJournalCutRow(budget)) {
+      return { bounded: true, chain }
+    }
+    const body = item.body
+    if (
+      body.kind === 'tool-call' &&
+      body.state === 'completed' &&
+      (body.exitCode === undefined || body.exitCode === 0)
+    ) {
+      return { bounded: false, chain: 0 }
+    }
+  }
+  return { bounded: false, chain }
+}
 
 function pullNextStatusItem(
   iterator: Iterator<JournalStatusItem>,
@@ -86,7 +126,7 @@ export function readJournalSqlTurnUsageLimit(
   state: JournalSqlStatusContext,
   turnItemId: string,
   floor = 0
-): ReturnType<typeof nativeChatUsageLimitOfRow> | null {
+): UsageLimitWitness | null {
   const { scope } = state
   const index = hasJournalLookupIndex(scope.db, 'journal_items_usage_limit_status')
     ? 'journal_items_usage_limit_status'
@@ -102,8 +142,7 @@ export function readJournalSqlTurnUsageLimit(
     return null
   }
   scope.examined(row)
-  const displayed = state.displayed(row.item_id)
-  return displayed && nativeChatUsageLimitOfRow(displayed)
+  return usageLimitWitness(state, row.item_id)
 }
 
 /** O(1) indexed lookup for a prior turn's usage-limit status strictly between two journal positions. */
@@ -112,7 +151,7 @@ export function readJournalSqlTurnUsageLimitBetween(
   turnItemId: string,
   after: JournalStatusItem['position'],
   before: JournalStatusItem['position']
-): ReturnType<typeof nativeChatUsageLimitOfRow> | null {
+): UsageLimitWitness | null {
   const { scope } = state
   const index = hasJournalLookupIndex(scope.db, 'journal_items_usage_limit_status')
     ? 'journal_items_usage_limit_status'
@@ -138,8 +177,7 @@ export function readJournalSqlTurnUsageLimitBetween(
     return null
   }
   scope.examined(row)
-  const item = state.item(row.item_id)
-  return item ? nativeChatUsageLimitOfRow(item) : null
+  return usageLimitWitness(state, row.item_id)
 }
 
 /** Unmigrated chats or migrated chats with a usage-limit status row at their current epoch.

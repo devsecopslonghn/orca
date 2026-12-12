@@ -13,13 +13,18 @@ import type {
   ClaudeManagedAccount,
   CodexManagedAccount
 } from '../../../shared/agent-accounts/managed-account-types'
-import { getObservedAccountUsage } from '../../../shared/agent-usage/rate-limits/account-usage-observations'
+import { rateLimitShowsRoom } from '../../../shared/agent-usage/rate-limits/rate-limit-spent-windows'
+import { latestAccountReading, recoveryModelWindow } from './next-account-usage'
 import { usageSignedOutAt } from '../../../shared/agent-usage/rate-limits/usage-sign-out'
 import { normalizeRuntimePathForComparison } from '../../../shared/file-access/cross-platform-path'
 import { memoizeStringResult } from '../../../shared/collections/string-result-cache'
 import { parseWslUncPath } from '../../../shared/file-access/wsl-paths'
 import type { GlobalSettings } from '../../../shared/settings/global-settings-types'
 import { readPausedAccountIds } from '../../../shared/settings/paused-accounts'
+import {
+  codexQuotaReadingIsFresh,
+  orderCodexAccountsByReset
+} from '../../../shared/agent-accounts/codex-quota-order'
 import { getClaudeProfileRouter } from '../../claude-accounts/profiles/routing/claude-profile-installed-router'
 import {
   canonicalPath,
@@ -63,26 +68,6 @@ export function hostCooldownAccountKey(
     : accountId
 }
 
-function latestAccountReading(
-  observations: ReturnType<RateLimitService['cachedAccountUsage']> | undefined,
-  accountId: string | null
-) {
-  return (
-    (observations &&
-      getObservedAccountUsage(observations, { accountId, runtime: 'host', wslDistro: null })) ??
-    null
-  )
-}
-
-const recoveryModelWindow = (chats: readonly RecoveryHistorySubject[]) =>
-  chats.some((entry) =>
-    /^(?:claude-)?fable(?:-|$)/i.test(
-      entry.record?.options?.model ?? ('model' in entry ? (entry.model ?? '') : '')
-    )
-  )
-    ? 'fableWeekly'
-    : undefined
-
 export type RejectedAccountCandidate = {
   id: string
   signedOutAt: number
@@ -96,9 +81,7 @@ export type NextHostAccountResolution =
       couldNotCheck?: true
     }
 
-/** First later saved signed-in account in order that can open history and is not cooling down.
- *  A fresh existing observation may veto when it shows spent; unknown is eligible. A signed-out
- *  one vetoes until the account signs in again. */
+/** Select a signed-in destination with transferable history and quota room. */
 export async function resolveNextHostAccount(input: {
   provider: OrderedAccountProvider
   settings: AccountCandidateSettings
@@ -108,10 +91,12 @@ export async function resolveNextHostAccount(input: {
   activeAccount: { id: string | null; home: string; coveredBySystemDefault?: boolean }
   affectedChats: readonly RecoveryHistorySubject[]
   now: number
+  refreshUsage?: boolean
   assertCurrent?: () => void
   verifyAccount?: (
     accountId: string,
-    lastAuthenticatedAt: number
+    lastAuthenticatedAt: number,
+    force?: boolean
   ) => Promise<SwitchAccountCheckResult>
   liveAccountHomes?: readonly string[]
 }): Promise<NextHostAccountResolution> {
@@ -119,7 +104,9 @@ export async function resolveNextHostAccount(input: {
   const roster: readonly (ClaudeManagedAccount | CodexManagedAccount)[] =
     (provider === 'claude' ? settings.claudeManagedAccounts : settings.codexManagedAccounts) ?? []
   const ordered = normalizeProviderAccountOrder(roster, settings.providerAccountOrder?.[provider])
-  const candidates = accountsAfterInOrder(ordered, activeAccount.id)
+  const candidates = input.refreshUsage
+    ? orderCodexAccountsByReset(ordered, observations, now, activeAccount.id)
+    : accountsAfterInOrder(ordered, activeAccount.id)
   if (!candidates.length) {
     return { reason: 'no-other-account' }
   }
@@ -227,12 +214,20 @@ export async function resolveNextHostAccount(input: {
     }
     const latest = latestAccountReading(observations, login.covered ? null : account.id)
     const reading = latest && now - latest.updatedAt <= STALE_THRESHOLD_MS ? latest : null
-    if (subscriptionSpentUntil(reading, modelWindow, now) !== undefined) {
+    if (
+      input.refreshUsage &&
+      reading &&
+      codexQuotaReadingIsFresh(reading, now) &&
+      !rateLimitShowsRoom(reading)
+    ) {
       flags.coolingDown = true
       continue
     }
-    // A sign-out holds until the account signs in again, however old; a `stale-token` 401 may be a
-    // lapsed access token the CLI renews on its next run, so it vetoes only while fresh.
+    if (!input.refreshUsage && subscriptionSpentUntil(reading, modelWindow, now) !== undefined) {
+      flags.coolingDown = true
+      continue
+    }
+    // Sign-out persists; a stale-token veto expires because the CLI may renew it.
     const signedOutAt = latest ? usageSignedOutAt(latest) : undefined
     const authRejected =
       (signedOutAt !== undefined && account.lastAuthenticatedAt <= signedOutAt) ||
@@ -256,11 +251,16 @@ export async function resolveNextHostAccount(input: {
     }
     if (
       input.verifyAccount &&
-      reading?.status !== 'ok' &&
+      ((input.refreshUsage && !codexQuotaReadingIsFresh(reading, now)) ||
+        reading?.status !== 'ok') &&
       !login.covered &&
       !(await isLiveHome(login.home))
     ) {
-      const check = await input.verifyAccount(account.id, account.lastAuthenticatedAt)
+      const check = await input.verifyAccount(
+        account.id,
+        account.lastAuthenticatedAt,
+        input.refreshUsage
+      )
       input.assertCurrent?.()
       if (check.kind === 'rejected') {
         rejected.push({ id: account.id, signedOutAt: check.signedOutAt })
@@ -271,13 +271,14 @@ export async function resolveNextHostAccount(input: {
         flags.couldNotCheck = true
         continue
       }
-      if (
-        check.kind === 'ok' &&
-        subscriptionSpentUntil(check.reading, modelWindow, now) !== undefined
-      ) {
+      const checkedReading = check.kind === 'ok' ? check.reading : reading
+      if (subscriptionSpentUntil(checkedReading, modelWindow, now) !== undefined) {
         flags.coolingDown = true
         continue
       }
+    } else if (subscriptionSpentUntil(reading, modelWindow, now) !== undefined) {
+      flags.coolingDown = true
+      continue
     }
     return {
       candidate: {

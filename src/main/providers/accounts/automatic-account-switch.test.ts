@@ -25,6 +25,8 @@ import {
   type AutomaticAccountSwitchCut
 } from './automatic-account-switch'
 import { HostAccountMutationQueue } from './host-account-mutation-queue'
+import { resolveNextHostAccount } from './next-account-resolution'
+import { indexAccountUsageObservations } from '../../../shared/agent-usage/rate-limits/account-usage-observations'
 
 vi.mock('../../rate-limits/providers/grok/grok-auth', () => ({
   readGrokAuthSession: () => ({ status: 'missing' })
@@ -133,6 +135,149 @@ function makeCut(homePath: string, turnItemId: string, now: number): AutomaticAc
     }
   }
 }
+
+it('uses the background snapshot to select earlier-reset quota without probing in the task path', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'orca-switch-near-reset-'))
+  try {
+    const { settings, transcriptPath, accounts } = makeCodexFixture(root, [
+      'source',
+      'late',
+      'near'
+    ])
+    const source = accounts[0]!
+    const observations = indexAccountUsageObservations(
+      null,
+      accounts.slice(1).map((a) => ({
+        accountId: a.id,
+        rateLimits: {
+          provider: 'codex' as const,
+          status: 'ok' as const,
+          error: null,
+          updatedAt: NOW,
+          session: {
+            usedPercent: 0,
+            resetsAt: NOW + (a.id === 'near' ? HOUR : 4 * HOUR),
+            windowMinutes: 300,
+            resetDescription: null
+          },
+          weekly: null,
+          usageMetadata: {
+            readingAccount: { accountId: a.id, runtime: 'host' as const, wslDistro: null }
+          }
+        }
+      }))
+    )
+    const input = {
+      provider: 'codex' as const,
+      refreshUsage: true,
+      settings,
+      observations,
+      launchEnv: {},
+      activeAccount: { id: 'source', home: source.managedHomePath },
+      now: NOW,
+      affectedChats: [
+        { record: makeCut(source.managedHomePath, 'cut', NOW).record!, transcriptPath }
+      ],
+      verifyAccount: async () => {
+        throw new Error('Fresh snapshot must not start a quota probe')
+      }
+    }
+    expect(await resolveNextHostAccount({ ...input, cooldowns: undefined })).toMatchObject({
+      candidate: { id: 'near' }
+    })
+    expect(
+      await resolveNextHostAccount({ ...input, cooldowns: { near: NOW + 2 * HOUR } })
+    ).toMatchObject({ candidate: { id: 'late' } })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('rescans quota in priority order, visits each destination once, and reuses reset accounts', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'orca-switch-quota-round-'))
+  try {
+    let { settings, transcriptPath } = makeCodexFixture(root, ['a', 'b', 'c'])
+    settings = {
+      ...settings,
+      activeCodexManagedAccountId: 'b',
+      activeCodexManagedAccountIdsByRuntime: { host: 'b', wsl: {} }
+    }
+    let now = NOW
+    const checked: string[] = []
+    vi.mocked(fetchCodexRateLimits).mockImplementation(async (options) => {
+      const id = options?.readingAccount?.accountId ?? 'unknown'
+      checked.push(id)
+      return {
+        provider: 'codex',
+        status: 'ok',
+        error: null,
+        updatedAt: now,
+        session: {
+          usedPercent: 10,
+          resetsAt: now + HOUR,
+          windowMinutes: 300,
+          resetDescription: null
+        },
+        weekly: null,
+        usageMetadata: { readingAccount: options?.readingAccount }
+      }
+    })
+    const rateLimits = makeRateLimits(settings.codexManagedAccounts, 'b')
+    const run = () => {
+      const home = {
+        variable: 'CODEX_HOME' as const,
+        path: settings.codexManagedAccounts.find(
+          (a) => a.id === settings.activeCodexManagedAccountId
+        )!.managedHomePath
+      }
+      return switchAccountAfterLimit(
+        {
+          provider: 'codex',
+          cuts: [makeCut(home.path, `quota-${now}`, now)],
+          isCurrent: () => true,
+          commitAtCut: async (_cut, commit) => commit()
+        },
+        {
+          lane: MANAGED_ACCOUNT_LANES.codex,
+          settings: () => settings,
+          saveState: (patch) => {
+            settings = { ...settings, ...patch }
+          },
+          rateLimits,
+          launchEnv: () => ({}),
+          launchHome: async () => home,
+          transcript: async () => transcriptPath,
+          canPrepare: () => true,
+          select: async (id, beforeCommit) => {
+            beforeCommit(() => true)
+            settings = {
+              ...settings,
+              activeCodexManagedAccountId: id,
+              activeCodexManagedAccountIdsByRuntime: { host: id, wsl: {} }
+            }
+            return { activeAccountId: id }
+          },
+          now: () => now
+        }
+      )
+    }
+    // Priority a wins over the next account c when the source is b.
+    expect(await run()).toMatchObject({ movedTo: 'a@example.test' })
+    expect(checked).toEqual(['a'])
+    now += 1_000
+    expect(await run()).toMatchObject({ movedTo: 'c@example.test' })
+    expect(checked).toEqual(['a', 'c'])
+    now += 1_000
+    expect(await run()).toMatchObject({ reasons: [{ reason: 'all-cooling-down' }] })
+    expect(checked).toEqual(['a', 'c'])
+    // Both earlier source cooldowns expire: a is checked afresh despite its cached OK result.
+    now = NOW + HOUR + 10_000
+    expect(await run()).toMatchObject({ movedTo: 'a@example.test' })
+    expect(checked).toEqual(['a', 'c', 'a'])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 it('checks an unchecked Codex candidate once, skips a dead login to the next account, persists signedOutAt, and does not re-check after restart', async () => {
   const root = mkdtempSync(join(tmpdir(), 'orca-switch-dead-login-'))

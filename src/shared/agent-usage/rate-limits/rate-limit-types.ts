@@ -1,4 +1,5 @@
 import type { ClaudeRateLimitResetOutcome, ClaudeResetGrantsState } from './claude-reset-grants'
+import type { CodexQuotaCoordinatorStatus } from './codex-quota-coordinator-status'
 export type * from './claude-reset-grants'
 
 export type RateLimitWindow = {
@@ -246,6 +247,7 @@ export type CopilotAccountStatus = {
 }
 
 export type RateLimitState = {
+  codexQuotaCoordinator?: CodexQuotaCoordinatorStatus
   claude: ProviderRateLimits | null
   codex: ProviderRateLimits | null
   gemini: ProviderRateLimits | null

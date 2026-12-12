@@ -26,6 +26,7 @@ import {
   isJournalCutBudgetExhausted,
   readJournalSqlTurnUsageLimit,
   readJournalSqlTurnUsageLimitBetween,
+  finishUsageLimitChain,
   scanJournalRequestBoundary,
   type JournalCutRowBudget
 } from './journal-sql-usage-limit-lookup'
@@ -135,7 +136,7 @@ function usageLimitCutForTurn(
   if (chainResult.bounded) {
     return { bounded: true, cut: null }
   }
-  const fence = state.itemFence(latest.item.itemId)
+  const fence = limit.fence ?? state.itemFence(latest.item.itemId)
   return {
     bounded: false,
     cut: {
@@ -267,12 +268,22 @@ export function readUsageLimitChain(
     ) {
       break
     }
+    const moved = input.usageLimitContinuation
+    if (
+      (moved?.accountSwitched === true &&
+        moved.turnItemId === previous.item.itemId &&
+        moved.resetsAt === reset) ||
+      (input.submittedAt >= reset &&
+        (readJournalSqlTurnUsageLimit(state, current.itemId)?.resetsAt ?? 0) > reset)
+    ) {
+      break
+    }
     chain++
     current = previous.item
     currentPosition = previous.position
     inputBound = ordinal
   }
-  return { bounded: false, chain }
+  return finishUsageLimitChain(state, turnItemId, initialPosition, chain, budget)
 }
 
 export function readJournalSqlUsageLimitStopWithdrawal(

@@ -147,10 +147,10 @@ describe('bot worktree cleanup SQLite and automation-index N/10N bounds', () => 
       const key = (clientMessageId: string) =>
         agentJournalItemKey({ provider: 'orca', clientMessageId })
       const prevTurnItemId = key('turn-prev')
-      const prevResetsAt = NOW + 60_000
+      const windowResetsAt = NOW + 180_000
       const contMessageId = usageLimitContinueMessageId(
         NOW + 90_000,
-        usageLimitContinueTag({ turnItemId: prevTurnItemId, resetsAt: prevResetsAt }),
+        usageLimitContinueTag({ turnItemId: prevTurnItemId, resetsAt: windowResetsAt }),
         '0123456789abcdef'
       )
       const contTurnItemId = key('turn-cont')
@@ -222,7 +222,12 @@ describe('bot worktree cleanup SQLite and automation-index N/10N bounds', () => 
           prevTurnItemId
         )
       }
-      appendLimit('turn-prev-limit', prevResetsAt, NOW + 40_000 + prevExtraStatuses, prevTurnItemId)
+      appendLimit(
+        'turn-prev-limit',
+        windowResetsAt,
+        NOW + 40_000 + prevExtraStatuses,
+        prevTurnItemId
+      )
       for (let i = 0; i < commandTurnCount; i++) {
         append(
           `cmd-user-${i}`,
@@ -253,7 +258,7 @@ describe('bot worktree cleanup SQLite and automation-index N/10N bounds', () => 
       }
       appendLimit(
         'turn-cont-limit',
-        NOW + 180_000,
+        windowResetsAt,
         NOW + 120_000 + contExtraStatuses,
         contTurnItemId
       )

@@ -51,8 +51,7 @@ export class StructuredAgentSessionUsageLimitContinue {
   private readonly limitedProviders: UsageLimitProviderTracker
   private readonly told = new Set<(sessionId?: string) => void>()
 
-  /** A chat's (or, with none named, every chat's) continue may have ended without a status publish:
-   *  the setting turned, or the chat closed. */
+  /** Notify when settings or closing a chat end a continue without a status publish. */
   onDispositionChange(listener: (sessionId?: string) => void): () => void {
     this.told.add(listener)
     return () => this.told.delete(listener)

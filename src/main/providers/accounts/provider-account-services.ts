@@ -282,7 +282,13 @@ export function createProviderAccountServices(
       codexRuntimeHome.resolveCodexManagedAccountHomeForInactiveFetch(account)
     )
   )
-  // Every host runs the poll timer; ticks fetch only while a window or remote reader watches.
+  rateLimits.configureCodexQuotaCoordinator(
+    () => store.getSettings(),
+    (account) => codexRuntimeHome.resolveCodexManagedAccountHomeForInactiveFetch(account),
+    (codex) =>
+      store.updateSettings({ accountCooldowns: { ...store.getSettings().accountCooldowns, codex } })
+  )
+  // Quota coordination runs without a client; display polling retains its existing watcher policy.
   rateLimits.start({ fetchImmediately: false })
   return { rateLimits, codexRuntimeHome, codexAccounts, claudeRuntimeAuth, claudeAccounts }
 }

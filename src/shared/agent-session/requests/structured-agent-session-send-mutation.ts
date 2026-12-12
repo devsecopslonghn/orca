@@ -23,7 +23,12 @@ export type StructuredAgentSessionSendControl = {
   targetSelection?: StructuredAgentSessionTargetSelection
   usageLimitContinuationOfTurnItemId?: string
   failedTurnContinuationOfTurnItemId?: string
-  usageLimitContinuation?: { turnItemId: string; resetsAt: number; resetFromSwitch: true }
+  usageLimitContinuation?: {
+    turnItemId: string
+    resetsAt: number
+    resetFromSwitch: true
+    accountSwitched?: true
+  }
 }
 
 export type StructuredAgentSessionTargetSelection = {

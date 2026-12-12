@@ -236,7 +236,8 @@ export abstract class RateLimitServiceInactiveAccounts extends RateLimitServiceP
   verifyAccountForSwitch(
     provider: SwitchAccountCheckProvider,
     accountId: string,
-    lastAuthenticatedAt = 0
+    lastAuthenticatedAt = 0,
+    force = false
   ): Promise<SwitchAccountCheckResult> {
     const cache = (p: 'claude' | 'codex') =>
       p === 'claude' ? this.inactiveClaudeCache : this.inactiveCodexCache
@@ -304,7 +305,8 @@ export abstract class RateLimitServiceInactiveAccounts extends RateLimitServiceP
       },
       provider,
       accountId,
-      lastAuthenticatedAt
+      lastAuthenticatedAt,
+      force
     )
   }
 }

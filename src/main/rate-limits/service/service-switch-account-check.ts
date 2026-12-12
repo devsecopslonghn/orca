@@ -146,7 +146,8 @@ export function runSwitchAccountCheck(
   host: SwitchAccountCheckHost,
   provider: SwitchAccountCheckProvider,
   accountId: string,
-  lastAuthenticatedAt = 0
+  lastAuthenticatedAt = 0,
+  force = false
 ): Promise<SwitchAccountCheckResult> {
   if (!host.isEnabled(provider)) {
     return Promise.resolve({ kind: 'skipped' })
@@ -159,7 +160,8 @@ export function runSwitchAccountCheck(
     }
     if (
       existing.result.kind === 'rejected' ||
-      Date.now() - existing.settledAt <= STALE_THRESHOLD_MS
+      ((!force || existing.result.kind === 'unchecked') &&
+        Date.now() - existing.settledAt <= STALE_THRESHOLD_MS)
     ) {
       return Promise.resolve(existing.result)
     }

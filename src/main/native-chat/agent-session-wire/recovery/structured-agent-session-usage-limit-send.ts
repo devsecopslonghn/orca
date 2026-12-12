@@ -8,6 +8,7 @@ import { RestartContinuationSupersededError } from './structured-agent-session-r
 import type { UsageLimitAccountHolds } from './structured-agent-session-usage-limit-account-hold'
 import type { UsageLimitColdCuts } from './structured-agent-session-usage-limit-cold-cuts'
 import { usageLimitContinueMutation } from './structured-agent-session-usage-limit-continue-message'
+import { usageLimitAccountChanged } from './structured-agent-session-usage-limit-relaunch'
 import {
   activeUsageLimitCut,
   type UsageLimitContinueAttempt
@@ -70,6 +71,15 @@ export async function sendUsageLimitContinue(args: {
     return
   }
   const at = deps.now()
+  const record = deps.host.store.getRecord(id)
+  const selectedAccount = record && deps.host.usageLimitAutoContinue?.launchAccountId?.(record)
+  const selectedHome = record ? await deps.host.launchAccountHome?.(record) : null
+  const accountSwitched = usageLimitAccountChanged(
+    record?.launchedAccount,
+    cut.fence,
+    selectedHome,
+    selectedAccount
+  )
   const { runtimeFence, launchFence } = binding
   const attempt: UsageLimitTrackedAttempt = {
     identity: attemptIdentity(cut),
@@ -81,7 +91,8 @@ export async function sendUsageLimitContinue(args: {
       sessionId: id,
       cut,
       at,
-      expectedRuntimeFence: runtimeFence
+      expectedRuntimeFence: runtimeFence,
+      accountSwitched
     })
     const result = await deps.send({
       ...mutation,

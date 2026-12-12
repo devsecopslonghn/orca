@@ -97,7 +97,13 @@ function submit(
   origin: 'host' | 'client',
   fence: number,
   state: 'accepted' | 'rejected',
-  at: number
+  at: number,
+  usageLimitContinuation?: {
+    turnItemId: string
+    resetsAt: number
+    resetFromSwitch: true
+    accountSwitched?: true
+  }
 ): void {
   const body = {
     kind: 'message' as const,
@@ -118,6 +124,7 @@ function submit(
           fence,
           handoverRecorded: true,
           origin,
+          ...(usageLimitContinuation ? { usageLimitContinuation } : {}),
           source: { kind: 'user' }
         }
       },
@@ -182,6 +189,174 @@ const readCuts = () => {
     signedOutContinue: readJournalSqlSignedOutContinue(ctx)
   }
 }
+
+it.each([1, 3])(
+  'attributes a resumed turn quota stop to its reporting runtime fence %s',
+  (fence) => {
+    const resetsAt = NOW + 2 * HOUR
+    submit('resumed-user', 'client', 1, 'accepted', NOW - 10_000)
+    const turnItemId = appendItem(
+      'resumed-turn',
+      {
+        kind: 'turn',
+        turnId: 'resumed-turn',
+        userItemId: agentJournalSubmissionKey('resumed-user'),
+        state: 'running',
+        startedAt: NOW - 5_000
+      },
+      1
+    )
+    appendItem(
+      'resumed-turn',
+      {
+        kind: 'turn',
+        turnId: 'resumed-turn',
+        userItemId: agentJournalSubmissionKey('resumed-user'),
+        state: 'completed',
+        outcome: 'failure',
+        startedAt: NOW - 5_000,
+        completedAt: NOW
+      },
+      fence
+    )
+    appendItem(
+      'resumed-limit',
+      {
+        kind: 'status',
+        tone: 'error',
+        ...agentSessionFailureWords(
+          agentSessionFailureFact('usageLimitReached', { usageLimit: { resetsAt } }),
+          { surface: 'row' }
+        )
+      },
+      fence,
+      turnItemId
+    )
+    const ctx = new JournalSqlStatusContext(new JournalSqlScope(db, target.sessionId, target.epoch))
+    expect(ctx.itemFence(turnItemId)).toBe(1)
+    expect(readCuts().usageLimitCut).toMatchObject({ turnItemId, resetsAt, fence, chain: 0 })
+
+    const opener = usageLimitContinueMessageId(
+      NOW + 1_000,
+      usageLimitContinueTag({ turnItemId, resetsAt }),
+      '0000000000000001'
+    )
+    submit(opener, 'host', fence + 1, 'accepted', NOW + 1_000)
+    appendFailedTurn(
+      'resumed-signed-out',
+      opener,
+      fence + 1,
+      NOW + 1_500,
+      agentSessionFailureFact('notSignedIn')
+    )
+    expect(readCuts().signedOutContinue).toMatchObject({
+      turnItemId,
+      resetsAt,
+      fence,
+      signedOut: { fence: fence + 1, at: NOW + 1_500 }
+    })
+  }
+)
+
+it.each(['switched', 'new-window', 'same-window', 'early-window', 'wrong-turn'] as const)(
+  'allows another quota scan after a verified recovery boundary without tool work: %s',
+  (recovery) => {
+    const reset = NOW + HOUR
+    submit('user-window', 'client', 1, 'accepted', NOW - 10_000)
+    const previous = appendFailedTurn(
+      'window-previous',
+      'user-window',
+      1,
+      NOW - 5_000,
+      agentSessionFailureFact('usageLimitReached', { usageLimit: { resetsAt: reset } })
+    )
+    const at = recovery === 'new-window' || recovery === 'same-window' ? reset + 1 : NOW
+    const message = usageLimitContinueMessageId(
+      at,
+      usageLimitContinueTag({ turnItemId: previous, resetsAt: reset }),
+      '0000000000000001'
+    )
+    submit(
+      message,
+      'host',
+      2,
+      'accepted',
+      at,
+      recovery === 'switched' || recovery === 'wrong-turn'
+        ? {
+            turnItemId: recovery === 'wrong-turn' ? 'unrelated' : previous,
+            resetsAt: reset,
+            resetFromSwitch: true,
+            accountSwitched: true
+          }
+        : undefined
+    )
+    const current = appendFailedTurn(
+      'window-current',
+      message,
+      2,
+      at + 500,
+      agentSessionFailureFact('usageLimitReached', {
+        usageLimit: {
+          resetsAt:
+            recovery === 'same-window' || recovery === 'switched' || recovery === 'wrong-turn'
+              ? reset
+              : reset + 5 * HOUR
+        }
+      })
+    )
+    expect(readCuts().usageLimitCut).toMatchObject({
+      turnItemId: current,
+      chain: recovery === 'switched' || recovery === 'new-window' ? 0 : 1
+    })
+  }
+)
+
+it.each(['none', 'completed', 'failed', 'running', 'nonzero', 'other-turn'] as const)(
+  'resets a quota retry chain only for successful root work in its own turn: %s',
+  (work) => {
+    const resetsAt = NOW + 2 * HOUR
+    const failure = agentSessionFailureFact('usageLimitReached', { usageLimit: { resetsAt } })
+    submit('user-progress', 'client', 1, 'accepted', NOW - 10_000)
+    const previous = appendFailedTurn('previous', 'user-progress', 1, NOW - 5_000, failure)
+    const message = usageLimitContinueMessageId(
+      NOW,
+      usageLimitContinueTag({ turnItemId: previous, resetsAt }),
+      '0000000000000001'
+    )
+    submit(message, 'host', 2, 'accepted', NOW)
+    const continued = appendItem(
+      'continued',
+      {
+        kind: 'turn',
+        turnId: 'continued',
+        userItemId: agentJournalSubmissionKey(message),
+        state: 'running',
+        startedAt: NOW
+      },
+      2
+    )
+    if (work !== 'none') {
+      appendItem(
+        'work',
+        {
+          kind: 'tool-call',
+          name: 'shell',
+          input: { command: 'build' },
+          state: work === 'failed' || work === 'running' ? work : 'completed',
+          ...(work === 'nonzero' ? { exitCode: 1 } : {})
+        },
+        2,
+        work === 'other-turn' ? previous : continued
+      )
+    }
+    appendFailedTurn('continued', message, 2, NOW + 40 * 60_000, failure)
+    expect(readCuts().usageLimitCut).toMatchObject({
+      turnItemId: continued,
+      chain: work === 'completed' ? 0 : 1
+    })
+  }
+)
 
 it('sees through signed-out host continues (failed turn, multi-hop, and refused submission) without leaking into usageLimitCut', () => {
   const resetsAt = NOW + 2 * HOUR
